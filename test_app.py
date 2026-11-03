@@ -21,6 +21,47 @@ class VaultTests(unittest.TestCase):
         app.COOKIES=Path(self.tmp.name)/'cookies';app.STOP.clear();app.LIVE_PROBE_CACHE.clear();app.initialize()
         self.cid=app.execute('INSERT INTO channels(url,name) VALUES(?,?)',('https://www.youtube.com/@test','測試'))
         self.sid=app.execute('INSERT INTO sources(channel_id,platform,url) VALUES(?,?,?)',(self.cid,'youtube','https://www.youtube.com/@test'))
+    def test_bilibili_urls(self):
+        for url,expected in [('https://space.bilibili.com/123/upload/video?x=1','https://space.bilibili.com/123'),('https://live.bilibili.com/blanc/456','https://live.bilibili.com/456')]:
+            self.assertEqual(providers.source_url(url),('bilibili',expected))
+        for url in ('https://bilibili.com.evil/123','https://space.bilibili.com/0','https://www.bilibili.com/video/BV1abc'):
+            with self.assertRaises(ValueError):providers.source_url(url)
+        self.assertEqual(app.link_url('https://b23.tv/demo'),'https://b23.tv/demo')
+    def test_bilibili_scan_nested_dedup_and_deleted(self):
+        source={'id':self.sid,'channel_id':self.cid,'platform':'bilibili','url':'https://space.bilibili.com/123'}
+        entry={'id':'BV1abc','url':'https://www.bilibili.com/video/BV1abc'}
+        with patch.object(app,'probe',return_value={'entries':[entry,{'entries':[entry]}]}):
+            app.scan_bilibili(source);app.scan_bilibili(source)
+            self.assertEqual(len(app.rows('SELECT * FROM jobs')),1)
+            jid=app.rows('SELECT id FROM jobs')[0]['id']
+            app.execute("UPDATE jobs SET status='deleted' WHERE id=?",(jid,))
+            app.scan_bilibili(source)
+        self.assertEqual(app.rows('SELECT status FROM jobs')[0]['status'],'deleted')
+    def test_bilibili_live_status_and_session_dedup(self):
+        import io
+        source={'id':self.sid,'channel_id':self.cid,'platform':'bilibili','url':'https://live.bilibili.com/456'}
+        def poll(status,start='2026-11-03 12:00:00'):
+            result={'code':0,'data':{'room_id':456,'live_status':status,'live_time':start,'title':'test'}}
+            with patch.object(app,'urlopen',return_value=io.BytesIO(json.dumps(result).encode())):
+                app.poll_bilibili(source)
+        poll(0);poll(2);self.assertEqual(app.rows('SELECT * FROM jobs'),[])
+        poll(1);poll(1);self.assertEqual(len(app.rows('SELECT * FROM jobs')),1)
+        poll(1,'2026-11-04 12:00:00');self.assertEqual(len(app.rows('SELECT * FROM jobs')),2)
+        self.assertEqual(app.rows('SELECT live,kind FROM jobs')[0],{'live':1,'kind':'live'})
+    def test_bilibili_cookies_private_snapshot(self):
+        content='# Netscape HTTP Cookie File\n.bilibili.com\tTRUE\t/\tTRUE\t0\tSESSDATA\tprivate-test\n'
+        result=app.save_secret({'platform':'bilibili','content':content,'enabled':True})
+        self.assertTrue(result['cookies']['bilibili']['configured'])
+        self.assertNotIn('private-test',json.dumps(result))
+        args=app.base_args('https://www.bilibili.com/video/BV1abc')
+        snapshot=Path(args[args.index('--cookies')+1])
+        self.assertEqual(snapshot.read_text(),content)
+        app.cleanup_cookie_args(args);self.assertFalse(snapshot.exists())
+    def test_bilibili_probe_multi_part(self):
+        with patch.object(app.subprocess,'run',return_value=subprocess.CompletedProcess([],0,'{}','')) as run:
+            app.probe('https://www.bilibili.com/video/BV1abc')
+            self.assertIn('--yes-playlist',run.call_args.args[0])
+
     def test_v4_gallery_filter(self):
         m=[[3,'https://video.twimg.com/a.mp4',{'tweet_id':103,'extension':'mp4'}],[3,'https://video.twimg.com/b.mp4',{'tweet_id':103,'extension':'mp4'}],[3,'https://pbs.twimg.com/a.jpg',{'tweet_id':104,'extension':'jpg'}]]
         self.assertEqual([e['id'] for e in providers.gallery_entries(m,'test','100')],['103'])
@@ -297,7 +338,8 @@ class VaultTests(unittest.TestCase):
                 req=urllib.request.Request(base+'/api/jobs?single=1',headers=headers)
                 with urllib.request.urlopen(req) as r:self.assertEqual(json.loads(r.read()),[])
                 req=urllib.request.Request(base+'/api/status',headers=headers)
-                with urllib.request.urlopen(req) as r:self.assertEqual(json.loads(r.read())['app_version'],app.APP_VERSION)
+                with patch.object(app.subprocess,'check_output',return_value='test-version'):
+                    with urllib.request.urlopen(req) as r:self.assertEqual(json.loads(r.read())['app_version'],app.APP_VERSION)
             finally:
                 server.shutdown();server.server_close()
     def test_http_auth_subscription_and_download(self):
@@ -365,3 +407,4 @@ class VaultTests(unittest.TestCase):
                 server.shutdown();server.server_close();thread.join()
 
 if __name__=='__main__':unittest.main()
+

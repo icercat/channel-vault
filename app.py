@@ -1,5 +1,5 @@
 """Channel Vault: stdlib web API, persistent queues, isolated yt-dlp subprocesses."""
-APP_VERSION = '4.2.0'
+APP_VERSION = '4.3.0'
 import base64
 import hmac
 import hashlib
@@ -202,12 +202,12 @@ def save_settings(values):
 def cookie_status():
     return {platform:{'configured':(COOKIES/(platform+'.txt')).is_file(),
                       'legacy_available':(COOKIES/'cookies.txt').is_file(),
-                      'enabled':env_value(platform.upper()+'_COOKIES_ENABLED',True)} for platform in ('youtube','twitch','twitter')}
+                      'enabled':env_value(platform.upper()+'_COOKIES_ENABLED',True)} for platform in ('youtube','twitch','twitter','bilibili')}
 
 def save_secret(body):
     global CONFIG_GENERATION
     platform=body.get('platform')
-    if platform not in ('youtube','twitch','twitter','x-api'):
+    if platform not in ('youtube','twitch','twitter','bilibili','x-api'):
         raise ValueError('未知 cookies 平台')
     if 'enabled' in body and not isinstance(body['enabled'],bool):raise ValueError('enabled 必須是布林值')
     COOKIES.mkdir(parents=True,exist_ok=True)
@@ -296,7 +296,7 @@ def cache_channel_images(cid, meta, source_id=None,activate=False):
 def image_url_allowed(url):
     u=urlsplit(url)
     host=u.hostname or ''
-    return u.scheme=='https' and any(host==domain or host.endswith('.'+domain) for domain in ('ytimg.com','ggpht.com','googleusercontent.com','jtvnw.net','ttvnw.net','twimg.com'))
+    return u.scheme=='https' and any(host==domain or host.endswith('.'+domain) for domain in ('ytimg.com','ggpht.com','googleusercontent.com','jtvnw.net','ttvnw.net','twimg.com','hdslb.com'))
 
 def update_job_metadata(jobid, meta):
     thumbnail=meta.get('thumbnail')
@@ -358,7 +358,7 @@ def probe(url, flat=False, limit=None, timeout=90):
     if flat:
         args += ['--flat-playlist']
     else:
-        args += ['--yes-playlist' if platform_for(url)=='twitter' and '/status/' in url else '--no-playlist']
+        args += ['--yes-playlist' if (platform_for(url)=='twitter' and '/status/' in url) or (platform_for(url)=='bilibili' and urlsplit(url).hostname!='live.bilibili.com') else '--no-playlist']
     if limit:
         args += ['--playlist-end', str(limit)]
     try:
@@ -451,6 +451,49 @@ def scan_channel(c):
 def poll_live(c):
     for source in ensure_sources(c):poll_source(source)
 
+def scan_bilibili(source):
+    if urlsplit(source['url']).hostname=='live.bilibili.com':
+        return poll_bilibili(source)
+    meta=probe(source['url']+'/video',flat=True,timeout=1800)
+    seen=set()
+    def collect(items,depth=0):
+        if depth>5:raise RuntimeError('Bilibili 合集層數過多')
+        for item in items or []:
+            if not isinstance(item,dict):continue
+            if item.get('entries') is not None:
+                collect(item['entries'],depth+1);continue
+            url=item.get('url') or item.get('webpage_url') or ''
+            parsed=urlsplit(url)
+            if parsed.hostname=='space.bilibili.com' and re.fullmatch(r'/[0-9]+/lists/[0-9]+',parsed.path):
+                if url not in seen:
+                    seen.add(url);collect(probe(url,flat=True,timeout=1800).get('entries'),depth+1)
+                continue
+            match=re.fullmatch(r'/video/(BV[0-9A-Za-z]+|av[0-9]+)/?',parsed.path)
+            if parsed.hostname not in ('www.bilibili.com','bilibili.com') or not match:continue
+            key=match[1]
+            ident=enqueue(source['channel_id'],'https://www.bilibili.com/video/'+key,
+                          'bilibili:'+key,item.get('title') or key,'video',False,source['id'])
+            update_job_metadata(ident,item)
+    collect(meta.get('entries'))
+    log(f"Bilibili 投稿掃描完成：{source['url']}")
+
+def poll_bilibili(source):
+    room=source['url'].rsplit('/',1)[1]
+    # Check status separately: yt-dlp also treats Bilibili's looping replay as live.
+    req=Request('https://api.live.bilibili.com/room/v1/Room/get_info?id='+room,
+                headers={'User-Agent':'Mozilla/5.0','Referer':source['url']})
+    with urlopen(req,timeout=20) as response:
+        result=json.load(response)
+    if result.get('code')!=0:raise RuntimeError('Bilibili 直播狀態查詢失敗；請稍後重試')
+    data=result.get('data') or {}
+    if data.get('live_status')!=1:return
+    started=data.get('live_time')
+    if not started or str(started) in ('0','0000-00-00 00:00:00'):
+        raise RuntimeError('Bilibili 未提供開播時間，暫緩排程以避免重複錄製')
+    key='bilibili:live:'+str(data.get('room_id') or room)+':'+str(started)
+    ident=enqueue(source['channel_id'],source['url'],key,data.get('title') or 'Bilibili 直播','live',True,source['id'])
+    update_job_metadata(ident,{'thumbnail':data.get('user_cover')})
+
 def scan_source(s):
     c=rows('SELECT * FROM channels WHERE id=?',(s['channel_id'],))[0]
     c['url']=s['url']
@@ -468,6 +511,8 @@ def scan_source(s):
                         ident=enqueue(c['id'],e['url'],'twitch:'+e['id'],e.get('title') or e['id'],kind,False,s['id'])
                         update_job_metadata(ident,e)
                 except Exception as exc:errors.append(str(exc))
+        elif s['platform']=='bilibili':
+            scan_bilibili(s)
         else:
             scan_twitter(s,history=True)
     except Exception as exc:errors.append(str(exc))
@@ -584,6 +629,9 @@ def poll_source(s):
             key='twitch:live:'+str(meta.get('id') or s['id'])+':'+str(meta.get('timestamp') or meta.get('release_timestamp') or '')
             ident=enqueue(c['id'],s['url'],key,meta.get('title') or c['name'],'live',True,s['id'])
             update_job_metadata(ident,meta)
+    elif s['platform']=='bilibili':
+        if urlsplit(s['url']).hostname!='live.bilibili.com':return
+        poll_bilibili(s)
     elif time.time()-(s.get('last_live') or 0)>=env_int('TWITTER_POLL_SECONDS',300):
         scan_twitter(s)
     else:return
@@ -669,7 +717,7 @@ def download(j):
         folder.mkdir(parents=True,exist_ok=True)
         template = str(folder / '%(upload_date)s_%(title).150B_[%(id)s].%(ext)s')
         # Each job's immutable archive prevents duplicate completed downloads after crash.
-        playlist_flag='--yes-playlist' if platform_for(j['url'])=='twitter' and '/status/' in j['url'] else '--no-playlist'
+        playlist_flag='--yes-playlist' if (platform_for(j['url'])=='twitter' and '/status/' in j['url']) or (platform_for(j['url'])=='bilibili' and urlsplit(j['url']).hostname!='live.bilibili.com') else '--no-playlist'
         args = ytdlp()+base_args(j['url'])+[playlist_flag,'--newline','--progress','--continue',
             '--retries','10','--fragment-retries','10','--retry-sleep','5',
             '--no-abort-on-error','--abort-on-unavailable-fragments',
@@ -1192,3 +1240,4 @@ def main():
 
 if __name__=='__main__':
     main()
+

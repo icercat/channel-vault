@@ -208,3 +208,13 @@ Docker 對外固定 8088、容器內 8080。升級時保留 data/downloads/cooki
 - **網頁登入頁**：`compose.yaml` 新增 `auth`（登入頁與簽章 cookie）與 `gateway`（nginx）兩個容器，對外仍是 8088；`channel-vault` 本體不再直接開放埠，只能經 gateway 進入。帳密沿用 `.env` 的 `WEB_USER` / `WEB_PASSWORD`。登入後 gateway 會代入 app 內建的 Basic Auth，因此直接存取 app 仍需密碼。登入有效 `SESSION_HOURS`（預設 168）小時，同一 IP 連續輸入錯誤 8 次鎖 5 分鐘；位於 HTTPS 反向代理後請設定 `COOKIE_SECURE=true`。
 - **版本號**：標題旁顯示 `v4.2.0`，用來確認重建是否成功；`/api/status` 也會回傳 `app_version`。
 - **刪除單支影音**：已完成或失敗的項目可按「刪除」，需重新輸入登入密碼（連續錯誤 5 次鎖 5 分鐘）。會刪除該項目的原檔、MP3、播放副本、縮圖與該項目資料夾；排程中、下載中、錄製中、轉檔中的項目不能刪除。資料庫僅將項目標記為 `deleted`，頻道掃描不會重新下載。
+
+
+
+## V4.3：Bilibili 追蹤
+- UP 主來源：`https://space.bilibili.com/UID`，完整投稿列表（含可展開合集）按 SCAN_SECONDS 定期掃描，已入列影片去重。
+- 直播來源：`https://live.bilibili.com/房間ID`，在同一訂閱的「來源」中另行加入。每 LIVE_POLL_SECONDS 檢查，只錄正在直播的房間，不錄輪播；以房間及開播時間區分每場直播。UP 主 UID 不是直播間 ID，不自動推算。
+- 單次下載支援 Bilibili 影片及 b23.tv 連結；多 P 影片使用播放清單下載。原檔選擇帳號可取得的最高畫質，並保留 MP3 與網頁播放副本。
+- 設定頁新增 Bilibili cookies，上傳 Netscape cookies.txt；不回傳已儲存的內容。登入、大會員、地區及平台風控會影響可用內容與畫質，cookies 不會繞過權限。
+- 不包含動態文字、彈幕、番劇追蹤或 Bilibili 專用頭像/banner 抓取；同一訂閱已有的圖片與歷史保留。
+- 更新需同步來源檔（包含 auth/ 與 nginx/）及 Docker 映像。

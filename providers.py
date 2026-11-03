@@ -10,7 +10,8 @@ def platform_for(url):
     if host in ('youtube.com','www.youtube.com','m.youtube.com','youtu.be'):return 'youtube'
     if host in ('twitch.tv','www.twitch.tv','clips.twitch.tv','m.twitch.tv'):return 'twitch'
     if host in ('x.com','www.x.com','twitter.com','www.twitter.com'):return 'twitter'
-    raise ValueError('支援 YouTube、Twitch、Twitter / X')
+    if host in ('bilibili.com','www.bilibili.com','space.bilibili.com','live.bilibili.com','b23.tv'):return 'bilibili'
+    raise ValueError('支援 YouTube、Twitch、Twitter / X、Bilibili')
 
 def source_url(value):
     u=urlsplit(value.strip())
@@ -18,6 +19,12 @@ def source_url(value):
         raise ValueError('請使用沒有自訂 port 的 HTTPS 網址')
     platform=platform_for(value)
     p=u.path.rstrip('/')
+    if platform=='bilibili':
+        if u.hostname=='space.bilibili.com' and re.fullmatch(r'/[1-9][0-9]*(?:(?:/upload)?/video)?',p):
+            return platform,'https://space.bilibili.com/'+p.split('/')[1]
+        if u.hostname=='live.bilibili.com' and re.fullmatch(r'/(?:blanc/)?[1-9][0-9]*',p):
+            return platform,'https://live.bilibili.com/'+p.split('/')[-1]
+        raise ValueError('追蹤請提供 Bilibili UP 主空間或直播間網址；單支影片請使用單一連結下載')
     if platform=='youtube':
         p=re.sub(r'/(videos|shorts|streams|featured|live)$','',p)
         if not re.fullmatch(r'/(@[\w.%-]+|channel/UC[\w-]+|c/[\w.%-]+|user/[\w.%-]+)',p):
@@ -107,3 +114,4 @@ def gallery_posts(messages, username):
         if message[0]==3 and meta.get('extension') in ('jpg','jpeg','png','webp') and isinstance(message[1],str):
             if message[1] not in post['images']:post['images'].append(message[1])
     return list(posts.values())
+
