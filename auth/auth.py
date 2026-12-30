@@ -6,6 +6,7 @@ from urllib.parse import parse_qs
 
 USER = os.environ.get("WEB_USER", "admin")
 PASSWORD = os.environ["WEB_PASSWORD"]
+TS_OWNER = os.environ.get("TAILSCALE_OWNER_LOGIN", "")
 TTL = int(os.environ.get("SESSION_HOURS", "168")) * 3600
 SECURE = os.environ.get("COOKIE_SECURE", "false").lower() == "true"
 KEY = (os.environ.get("SESSION_SECRET") or hashlib.sha256(("channel-vault-gw|" + USER + "|" + PASSWORD).encode()).hexdigest()).encode()
@@ -84,7 +85,19 @@ class H(BaseHTTPRequestHandler):
     def page(self, err="", code=200):
         e = f'<div class="err">{html.escape(err)}</div>' if err else ""
         self.send(code, PAGE.replace("__ERR__", e).encode(), [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")])
+    def tailscale_owner(self):
+        values = self.headers.get_all("Tailscale-User-Login") or []
+        return bool(TS_OWNER and len(values)==1 and
+                    hmac.compare_digest(values[0].strip().casefold().encode(), TS_OWNER.casefold().encode()))
     def do_GET(self):
+        if TS_OWNER:
+            if not self.tailscale_owner():
+                return self.send(403,b"Tailscale owner identity required", [("Cache-Control","no-store")])
+            if self.path.split("?")[0]=="/check":
+                return self.send(200,headers=[("X-Upstream-Auth",UPSTREAM)])
+            if self.path.split("?")[0]=="/logout":
+                return self.send(200,b"Authenticated by Tailscale. Disconnect Tailscale to end access.", [("Cache-Control","no-store")])
+            return self.send(302,headers=[("Location","/")])
         if self.path.startswith("/check"):
             if not valid(self.cookie()): return self.send(401)
             return self.send(200, headers=[("X-Upstream-Auth", UPSTREAM)])
@@ -94,6 +107,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(302, headers=[("Location", "/")])
         self.page()
     def do_POST(self):
+        if TS_OWNER:
+            return self.send(403,b"Password login disabled; use your Tailscale account")
         ip = self.ip(); n, t = FAILS.get(ip, (0, time.time()))
         if time.time() - t > 300: n, t = 0, time.time()
         if n >= 8: return self.page("嘗試次數過多,請 5 分鐘後再試", 429)

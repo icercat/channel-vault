@@ -5,6 +5,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certi
     && rm -rf /var/lib/apt/lists/* \
     && python -m venv /opt/bootstrap \
     && /opt/bootstrap/bin/pip install --no-cache-dir 'yt-dlp[default]' gallery-dl
+ARG CHANNEL_VAULT_EDITION=full
+ENV CHANNEL_VAULT_EDITION=${CHANNEL_VAULT_EDITION}
 WORKDIR /app
 COPY app.py /app/app.py
 COPY providers.py /app/providers.py

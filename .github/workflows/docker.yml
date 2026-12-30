@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m unittest -q test_app
+      - run: python -m unittest -q test_app test_auth
       - run: python -m pip install mcp==2.4.1
       - name: Full and X-only MCP protocol tests
         working-directory: mcp
@@ -37,8 +37,13 @@ jobs:
         include:
           - suffix: ""
             context: .
+            edition: full
+          - suffix: "-x-only"
+            context: .
+            edition: x-only
           - suffix: "-mcp"
             context: ./mcp
+            edition: full
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -58,6 +63,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
+          build-args: CHANNEL_VAULT_EDITION=${{ matrix.edition }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

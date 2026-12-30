@@ -1,5 +1,5 @@
 """Channel Vault: stdlib web API, persistent queues, isolated yt-dlp subprocesses."""
-APP_VERSION = '4.4.0'
+APP_VERSION = '4.4.1'
 import base64
 import hmac
 import hashlib
@@ -200,8 +200,9 @@ def save_settings(values):
             else:raise ValueError(f'不允許修改 {name}')
             validated[name]=value
         if X_ONLY:
-            validated['X_DISCOVERY_MODE']='cookies'
-            validated['X_SAVE_POSTS']=True
+            # Preserve full-edition preferences when moving a database back.
+            validated.pop('X_DISCOVERY_MODE',None)
+            validated.pop('X_SAVE_POSTS',None)
         for name,value in validated.items():
             con.execute('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',('runtime:'+name,json.dumps(value)))
         if any(k in validated and validated[k]!=previous_runtime.get(k) for k in ('SCAN_SECONDS','X_DISCOVERY_MODE','X_SAVE_POSTS')):
@@ -507,6 +508,7 @@ def poll_bilibili(source):
     update_job_metadata(ident,{'thumbnail':data.get('user_cover')})
 
 def scan_source(s):
+    if X_ONLY and s['platform']!='twitter':return
     c=rows('SELECT * FROM channels WHERE id=?',(s['channel_id'],))[0]
     c['url']=s['url']
     errors=[]
@@ -1268,8 +1270,6 @@ def main():
     if not os.getenv('WEB_PASSWORD'):
         sys.exit('Set WEB_PASSWORD before starting')
     initialize()
-    if X_ONLY and (rows("SELECT id FROM sources WHERE platform!='twitter' LIMIT 1") or rows('SELECT id FROM jobs LIMIT 1')):
-        sys.exit('X-only requires a dedicated text-only database; do not reuse full edition data')
     signal.signal(signal.SIGTERM,shutdown)
     signal.signal(signal.SIGINT,shutdown)
     threads=[]

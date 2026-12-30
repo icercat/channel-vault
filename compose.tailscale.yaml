@@ -1,0 +1,26 @@
+# Optional Tailscale Serve identity-only gateway; regular gateway remains password-protected.
+services:
+  auth-tailscale:
+    image: python:3.12-alpine
+    restart: unless-stopped
+    command: ["python", "-u", "/app/auth.py"]
+    environment:
+      WEB_USER: ${WEB_USER:-admin}
+      WEB_PASSWORD: ${WEB_PASSWORD:?Set WEB_PASSWORD in .env first}
+      TAILSCALE_OWNER_LOGIN: ${TAILSCALE_OWNER_LOGIN:?Set your exact Tailscale user login}
+      COOKIE_SECURE: "true"
+    volumes:
+      - ./auth/auth.py:/app/auth.py:ro
+  gateway-tailscale:
+    image: nginx:alpine
+    restart: unless-stopped
+    environment:
+      TAILSCALE_ORIGIN: ${TAILSCALE_ORIGIN:?Set the exact https origin of your Tailscale Serve URL}
+      NGINX_ENVSUBST_FILTER: "^TAILSCALE_ORIGIN$"
+    depends_on:
+      - channel-vault
+      - auth-tailscale
+    ports:
+      - "127.0.0.1:${TAILSCALE_WEB_PORT:-18088}:80"
+    volumes:
+      - ./nginx/tailscale.conf.template:/etc/nginx/templates/default.conf.template:ro

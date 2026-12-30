@@ -30,6 +30,18 @@ class VaultTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             app.save_settings({'theme':'trans','runtime':{'MCP_ENABLED':'false'}})
 
+    def test_x_only_same_schema_and_preserves_full_data(self):
+        before=app.rows("SELECT type,name,sql FROM sqlite_master ORDER BY name")
+        job=app.enqueue(self.cid,'https://www.youtube.com/watch?v=abc','youtube:abc','fixture')
+        with patch.object(app,'X_ONLY',True):
+            app.initialize()
+            self.assertEqual(before,app.rows("SELECT type,name,sql FROM sqlite_master ORDER BY name"))
+            self.assertEqual(len(app.rows('SELECT * FROM jobs WHERE id=?',(job,))),1)
+            with patch.object(app,'_poll_youtube') as poll,patch.object(app,'_scan_youtube') as scan:
+                source=app.rows('SELECT * FROM sources WHERE id=?',(self.sid,))[0]
+                app.poll_source(source);app.scan_source(source)
+                poll.assert_not_called();scan.assert_not_called()
+
     def test_x_only_two_timelines_and_no_media(self):
         sid=app.execute('INSERT INTO sources(channel_id,platform,url) VALUES(?,?,?)',(self.cid,'twitter','https://x.com/test'))
         source=app.rows('SELECT * FROM sources WHERE id=?',(sid,))[0]

@@ -31,9 +31,9 @@ services:
       WEB_USER: ${WEB_USER:-admin}
       WEB_PASSWORD: ${WEB_PASSWORD:?Set WEB_PASSWORD in .env first}
     volumes:
-      - ./data:/data
-      - ./downloads:/downloads
-      - ./cookies:/cookies
+      - ${VAULT_STORAGE_ROOT:-.}/data:/data
+      - ${VAULT_STORAGE_ROOT:-.}/downloads:/downloads
+      - ${VAULT_STORAGE_ROOT:-.}/cookies:/cookies
     stop_grace_period: 60s
     ulimits:
       nofile:
@@ -92,6 +92,6 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:
-      - ./data:/vault:ro
+      - ${VAULT_STORAGE_ROOT:-.}/data:/vault:ro
     ports:
       - "127.0.0.1:${MCP_PORT:-18089}:8081"

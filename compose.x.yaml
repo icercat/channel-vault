@@ -2,14 +2,19 @@
 services:
   channel-vault:
     container_name: channel-vault-x
+    image: ghcr.io/icercat/channel-vault-x-only:${CHANNEL_VAULT_TAG:-latest}
+    build:
+      context: .
+      args:
+        CHANNEL_VAULT_EDITION: x-only
     environment:
       CHANNEL_VAULT_EDITION: x-only
       X_SAVE_POSTS: "true"
       X_DISCOVERY_MODE: cookies
     volumes:
-      - ./x-data:/data
-      - ./x-downloads:/downloads
-      - ./x-cookies:/cookies
+      - ${X_VAULT_STORAGE_ROOT:-./x-only}/data:/data
+      - ${X_VAULT_STORAGE_ROOT:-./x-only}/downloads:/downloads
+      - ${X_VAULT_STORAGE_ROOT:-./x-only}/cookies:/cookies
     tmpfs:
       - /data/cookie-runs:rw,noexec,nosuid,size=32m
   auth:
@@ -22,6 +27,6 @@ services:
     environment:
       CHANNEL_VAULT_EDITION: x-only
     volumes:
-      - ./x-data:/vault:ro
+      - ${X_VAULT_STORAGE_ROOT:-./x-only}/data:/vault:ro
     ports: !override
       - "127.0.0.1:${X_MCP_PORT:-18090}:8081"

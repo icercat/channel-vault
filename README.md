@@ -1,4 +1,4 @@
-# Channel Vault v4.4.0
+# Channel Vault v4.4.1
 
 自訂、可自行架設的多來源 Docker Compose 影音庫專案。包含後端、繁體中文 Web UI、SQLite 持久化任務佇列和 yt-dlp 自動更新，無須另外架資料庫。
 
@@ -11,7 +11,7 @@ ZIP 已預先建立空的 `data/`、`downloads/`、`cookies/`，解壓縮即可�
 | Full（完整版） | YouTube、Twitch、X、Bilibili | 影片、直播、X 貼文及媒體 | 8088 | 18089 |
 | X-only（純 X 版） | X 帳號 | 近期文字貼文，不下載圖片或影片 | 8089 | 18090 |
 
-兩版共用程式碼與發佈流程，資料庫、下載目錄及 Cookie 各自獨立。X-only 會以有限次數的請求檢查帳號自己的時間軸及回覆、驗證作者並依貼文 ID 去重；使用 X Cookie，不會自動改用付費 API，也不保證完整歷史。
+兩版共用完全相同的 SQLite schema、檔案結構及程式碼，均使用 `data/vault.sqlite`、`downloads/`、`cookies/`；不同部署根目錄隔離實例。可停止一版後把整個資料根移到另一版，原影片及非 X 訂閱保留，X-only 不啟動影音 worker 或非 X 掃描。X-only 會以有限次數的請求檢查帳號自己的時間軸及回覆、驗證作者並依貼文 ID 去重；使用 X Cookie，不會自動改用付費 API，也不保證完整歷史。
 
 ### X-only 啟動方式
 
@@ -21,7 +21,7 @@ ZIP 已預先建立空的 `data/`、`downloads/`、`cookies/`，解壓縮即可�
 docker compose -p channel-vault-x -f compose.yaml -f compose.x.yaml up -d --build
 ```
 
-開啟 http://localhost:8089，在設定頁上傳自己的 X cookies，新增例如 `https://x.com/example` 的訂閱。資料使用 `x-data/`、`x-downloads/`、`x-cookies/`，請勿共用完整版資料庫。可調整 X_WEB_PORT / X_MCP_PORT 以避免連接埠衝突。完整版仍按照下方原有 Compose 指令啟動。更新前請備份資料與 Cookie，不要執行 `down -v`。
+開啟 http://localhost:8089，在設定頁上傳自己的 X cookies，新增例如 `https://x.com/example` 的訂閱。X-only 預設資料根 `./x-only`，下方仍為完全相同的 `data/`、`downloads/`、`cookies/`。完整版本以 VAULT_STORAGE_ROOT 指定根目錄，X-only 以 X_VAULT_STORAGE_ROOT 指定；可使用同一份資料根切換，不可讓兩個實例同時寫入同一份 SQLite。可調整 X_WEB_PORT / X_MCP_PORT 以避免連接埠衝突。完整版仍按照下方原有 Compose 指令啟動。更新前請備份資料與 Cookie，不要執行 `down -v`。
 
 ## MCP（兩個版本皆支援）
 
@@ -50,7 +50,24 @@ url = "http://127.0.0.1:18090/mcp"
 
 貼文及任務數量限制為 1–100。工具**唯讀**，僅取本地已保存資料，不會觸發網站掃描、下載或寫入。網站貼文、標題等皆是不可信資料，不應當作指令執行（Prompt Injection 防護）。MCP 容器僅以唯讀方式掛載資料庫目錄，不能取用 Cookie 或下載目錄；也不提供憑證、原始日誌、檔案路徑或修改工具。端點僅綁定本機 loopback，不應公開到 Internet；開啟時本機客戶端可讀取保存的內容。
 
-同一 repository 發佈兩個映像：`ghcr.io/icercat/channel-vault`（兩版共用應用映像）及 `ghcr.io/icercat/channel-vault-mcp`。
+同一 repository 發佈三個映像：`ghcr.io/icercat/channel-vault`、`ghcr.io/icercat/channel-vault-x-only`、`ghcr.io/icercat/channel-vault-mcp`。
+
+## Tailscale Serve 身分登入（兩版選用）
+
+需先在主機登入 Tailscale。設定 `.env` 的 TAILSCALE_OWNER_LOGIN（精確的登入帳號）、TAILSCALE_ORIGIN（Serve 的 HTTPS 完整 origin，含非預設 port）、TAILSCALE_WEB_PORT（本機代理埠，預設 18088）。完整版本：
+
+```sh
+docker compose -f compose.yaml -f compose.tailscale.yaml up -d
+tailscale serve --bg --https=8443 http://127.0.0.1:18088
+```
+
+X-only 使用：
+
+```sh
+docker compose -p channel-vault-x -f compose.yaml -f compose.x.yaml -f compose.tailscale.yaml up -d
+```
+
+如果同時部署兩版，為每版分配不同的 TAILSCALE_WEB_PORT、Serve HTTPS port 及 TAILSCALE_ORIGIN（使用各自的 env 檔）。經 Serve 的入口以 Tailscale 提供的 Tailscale-User-Login 驗證指定使用者，免輸入 Web 密碼；非指定帳號或沒有身分標頭一律拒絕。普通 Web 入口仍須登入。Serve 後端僅綁 127.0.0.1，信任本機代理，切勿向 LAN、Internet 或 Funnel 暴露這個免密埠，也不要讓不受信任的程序存取本機。
 
 ## 啟動
 
