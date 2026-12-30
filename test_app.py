@@ -21,6 +21,93 @@ class VaultTests(unittest.TestCase):
         app.COOKIES=Path(self.tmp.name)/'cookies';app.STOP.clear();app.LIVE_PROBE_CACHE.clear();app.initialize()
         self.cid=app.execute('INSERT INTO channels(url,name) VALUES(?,?)',('https://www.youtube.com/@test','測試'))
         self.sid=app.execute('INSERT INTO sources(channel_id,platform,url) VALUES(?,?,?)',(self.cid,'youtube','https://www.youtube.com/@test'))
+    def fx_status(self,ident,author='tester',**fields):
+        return {'type':'status','provider':'twitter','id':ident,'text':'sample','created_at':'2026-12-30T01:00:00Z',
+                'author':{'screen_name':author},'media':{},**fields}
+
+    def test_fx_provider_filters_authors_reposts_and_pagination(self):
+        one=self.fx_status('123','Tester',media={'photos':[{'url':'https://pbs.twimg.com/a.jpg'},{'url':'http://evil.invalid/a.jpg'}],
+            'videos':[{'thumbnail_url':'https://pbs.twimg.com/v.jpg'}]})
+        responses=[{'results':[one,self.fx_status('124','other'),self.fx_status('125',reposted_by={'screen_name':'tester'}),
+                               self.fx_status('../../bad')],'cursor':{'bottom':'next'}},
+                   {'results':[one,self.fx_status('122')],'cursor':{'bottom':None}}]
+        with patch.object(providers,'fx_request',side_effect=responses) as request:
+            result=providers.fx_posts('tester',history=True)
+        self.assertEqual(result['newest_id'],'123')
+        self.assertEqual([post['id'] for post in result['posts']],['123','122'])
+        self.assertEqual(result['posts'][0]['author'],'tester')
+        self.assertEqual(result['posts'][0]['images'],['https://pbs.twimg.com/a.jpg'])
+        self.assertEqual(result['entries'][0]['url'],'https://x.com/tester/status/123')
+        self.assertEqual(request.call_count,2)
+        self.assertEqual(request.call_args.args,('tester','next'))
+
+    def test_fx_response_errors_and_no_author(self):
+        with patch.object(providers,'fx_request',return_value={'results':[self.fx_status('123','other')]}):
+            with self.assertRaisesRegex(RuntimeError,'no verified'):
+                providers.fx_posts('tester')
+        with patch.object(providers,'fx_request',return_value={'results':[self.fx_status('123')],'cursor':{'bottom':'same'}}):
+            with self.assertRaisesRegex(RuntimeError,'repeated cursor'):
+                providers.fx_posts('tester',history=True)
+        with self.assertRaises(ValueError):
+            providers.fx_request('../bad')
+        from unittest.mock import MagicMock
+        response=MagicMock()
+        response.status=200
+        response.headers.get_content_type.return_value='application/json'
+        response.read.return_value=json.dumps({'code':429,'results':[]}).encode()
+        opener=MagicMock()
+        opener.open.return_value.__enter__.return_value=response
+        with patch.object(providers,'build_opener',return_value=opener):
+            with self.assertRaisesRegex(RuntimeError,'malformed timeline'):
+                providers.fx_request('tester')
+            request=opener.open.call_args.args[0]
+            self.assertFalse(request.has_header('Cookie'))
+            self.assertFalse(request.has_header('Authorization'))
+            self.assertIn('api.fxtwitter.com/2/profile/tester/statuses',request.full_url)
+            self.assertEqual(opener.open.call_args.kwargs['timeout'],15)
+
+    def test_fx_settings_and_scan_full_x_only(self):
+        source_id=app.execute('INSERT INTO sources(channel_id,platform,url) VALUES(?,?,?)',(self.cid,'twitter','https://x.com/tester'))
+        source=app.rows('SELECT * FROM sources WHERE id=?',(source_id,))[0]
+        batch={'newest_id':'100','posts':[{'id':'100','author':'tester','text':'Movie','date':'2026-12-30','url':'https://x.com/tester/status/100','images':[]}],
+               'entries':[{'id':'100','url':'https://x.com/tester/status/100','title':'Movie'}]}
+        app.save_settings({'theme':'trans','runtime':{'X_DISCOVERY_MODE':'fx'}})
+        with patch.object(app,'fx_posts',return_value=batch),patch.object(app,'scan_twitter_cookies') as cookies,patch.object(app,'x_posts') as api:
+            app.scan_twitter(source)
+            cookies.assert_not_called();api.assert_not_called()
+        self.assertEqual(len(app.list_posts(self.cid)),1)
+        self.assertEqual(len(app.rows('SELECT * FROM jobs')),1)
+        with patch.object(app,'X_ONLY',True):
+            self.assertEqual(app.runtime_settings()['X_DISCOVERY_MODE'],'cookies')
+            app.save_settings({'theme':'trans','runtime':{'X_DISCOVERY_MODE':'fx'}})
+            self.assertEqual(app.runtime_settings()['X_DISCOVERY_MODE'],'fx')
+            app.initialize()
+            self.assertEqual(app.runtime_settings()['X_DISCOVERY_MODE'],'fx')
+            batch2={'newest_id':'101','posts':[{'id':'101','author':'tester','text':'Photo','date':'2026-12-30','url':'https://x.com/tester/status/101','images':['https://pbs.twimg.com/a.jpg']}],
+                    'entries':[{'id':'101','url':'https://x.com/tester/status/101','title':'Photo'}]}
+            with patch.object(app,'fx_posts',return_value=batch2),patch.object(app,'enqueue') as enqueue,patch.object(app,'scan_twitter_cookies') as cookies:
+                app.scan_twitter(source)
+                enqueue.assert_not_called();cookies.assert_not_called()
+            self.assertEqual(app.list_posts(self.cid)[0]['images'],[])
+            app.save_settings({'theme':'trans','runtime':{'X_DISCOVERY_MODE':'cookies'}})
+            with self.assertRaises(ValueError):app.save_settings({'theme':'trans','runtime':{'X_DISCOVERY_MODE':'api'}})
+        self.assertEqual(app.runtime_settings()['X_DISCOVERY_MODE'],'fx')
+        self.assertEqual(len(app.rows('SELECT * FROM jobs')),1)
+        self.assertEqual(len(app.list_posts(self.cid)),2)
+
+    def test_mcp_wal_anchor_keeps_readonly_database_available(self):
+        from contextlib import closing
+        import sqlite3
+        with closing(app.open_mcp_wal_anchor()) as anchor:
+            self.assertFalse(anchor.in_transaction)
+            self.assertTrue((app.DATA/'vault.sqlite-wal').exists())
+            self.assertTrue((app.DATA/'vault.sqlite-shm').exists())
+            uri=(app.DATA/'vault.sqlite').resolve().as_uri()+'?mode=ro'
+            with closing(sqlite3.connect(uri,uri=True)) as reader:
+                self.assertEqual(reader.execute('SELECT count(*) FROM channels').fetchone()[0],1)
+                app.execute('INSERT INTO channels(url,name) VALUES(?,?)',('https://x.com/second','second'))
+                self.assertEqual(reader.execute('SELECT count(*) FROM channels').fetchone()[0],2)
+
     def test_mcp_setting_persists(self):
         self.assertFalse(app.runtime_settings()['MCP_ENABLED'])
         self.assertTrue(app.save_settings({'theme':'trans','runtime':{'MCP_ENABLED':True}})['runtime']['MCP_ENABLED'])

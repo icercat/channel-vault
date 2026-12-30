@@ -2,8 +2,8 @@
 import json
 import re
 from urllib.parse import urlsplit, urlencode
-from urllib.request import Request, urlopen
-from urllib.error import HTTPError
+from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
+from urllib.error import HTTPError, URLError
 
 def platform_for(url):
     host=(urlsplit(url).hostname or '').lower()
@@ -115,3 +115,98 @@ def gallery_posts(messages, username):
             if message[1] not in post['images']:post['images'].append(message[1])
     return list(posts.values())
 
+
+# FxEmbed API v2: https://github.com/FxEmbed/FxEmbed/blob/main/docs/specs/fxtwitter-openapi.json
+# Only the public timeline is sent to this service, never an X session or token.
+class NoFxRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args):
+        return None
+
+def fx_request(username,cursor=None):
+    if not re.fullmatch(r'[a-zA-Z0-9_]{1,15}',username):
+        raise ValueError('Invalid X handle')
+    url='https://api.fxtwitter.com/2/profile/'+username+'/statuses'
+    if cursor is not None:
+        if not isinstance(cursor,str) or not cursor or len(cursor)>8192:
+            raise RuntimeError('FxTwitter API returned invalid cursor')
+        url+='?'+urlencode({'cursor':cursor})
+    try:
+        with build_opener(NoFxRedirect).open(Request(url,headers={
+                'Accept':'application/json','User-Agent':'ChannelVault/4.4.2'}),timeout=15) as response:
+            if response.status!=200:
+                raise RuntimeError(f'FxTwitter API HTTP {response.status}')
+            if response.headers.get_content_type()!='application/json':
+                raise RuntimeError('FxTwitter API did not return JSON')
+            data=response.read(8*1024*1024+1)
+            if len(data)>8*1024*1024:
+                raise RuntimeError('FxTwitter API response too large')
+            result=json.loads(data)
+    except HTTPError as exc:
+        raise RuntimeError(f'FxTwitter API HTTP {exc.code}; retry later or select another X provider') from None
+    except (URLError,TimeoutError,OSError,ValueError) as exc:
+        raise RuntimeError('FxTwitter API unavailable or invalid JSON') from None
+    if not isinstance(result,dict) or result.get('code')!=200 or not isinstance(result.get('results'),list):
+        raise RuntimeError('FxTwitter API returned an error or malformed timeline')
+    return result
+
+def fx_photo(url):
+    if not isinstance(url,str):return None
+    try:
+        u=urlsplit(url)
+        if u.scheme=='https' and u.hostname=='pbs.twimg.com' and u.port in (None,443) and not u.username and not u.password:
+            return url
+    except ValueError:
+        pass
+    return None
+
+def fx_posts(username,history=False):
+    """Normalize bounded public timelines; reject quotes/reposts by other authors."""
+    if not re.fullmatch(r'[a-zA-Z0-9_]{1,15}',username):
+        raise ValueError('Invalid X handle')
+    username=username.lower()
+    seen=set()
+    cursors=set()
+    posts=[]
+    entries=[]
+    cursor=None
+    # The current API's default page has 20 posts; avoid unbounded deep history.
+    for _ in range(5 if history else 1):
+        result=fx_request(username,cursor)
+        for tweet in result['results'][:100]:
+            if not isinstance(tweet,dict) or tweet.get('type')!='status' or tweet.get('provider','twitter')!='twitter':
+                continue
+            author=tweet.get('author')
+            if not isinstance(author,dict) or str(author.get('screen_name','')).casefold()!=username or tweet.get('reposted_by'):
+                continue
+            ident=tweet.get('id')
+            text=tweet.get('text')
+            date=tweet.get('created_at')
+            if not isinstance(ident,str) or not re.fullmatch(r'[0-9]{1,20}',ident) or ident in seen:
+                continue
+            if not isinstance(text,str) or not isinstance(date,str) or not date:
+                continue
+            seen.add(ident)
+            url=f'https://x.com/{username}/status/{ident}'
+            media=tweet.get('media') if isinstance(tweet.get('media'),dict) else {}
+            photos=media.get('photos') if isinstance(media.get('photos'),list) else []
+            images=[]
+            for photo in photos[:4]:
+                src=fx_photo(photo.get('url')) if isinstance(photo,dict) else None
+                if src and src not in images:images.append(src)
+            posts.append({'id':ident,'author':username,'text':text,'date':date,'url':url,'images':images})
+            videos=media.get('videos') if isinstance(media.get('videos'),list) else []
+            if any(isinstance(video,dict) for video in videos):
+                thumbnail=next((src for video in videos if isinstance(video,dict)
+                                for src in [fx_photo(video.get('thumbnail_url'))] if src),None)
+                entries.append({'id':ident,'url':url,'title':text or 'X video','thumbnail':thumbnail})
+        cursor_info=result.get('cursor') or {}
+        if not isinstance(cursor_info,dict):
+            raise RuntimeError('FxTwitter API returned invalid cursor')
+        cursor=cursor_info.get('bottom')
+        if not cursor or not history:break
+        if not isinstance(cursor,str) or len(cursor)>8192 or cursor in cursors:
+            raise RuntimeError('FxTwitter API returned invalid or repeated cursor')
+        cursors.add(cursor)
+    if not posts:
+        raise RuntimeError('FxTwitter API returned no verified author posts')
+    return {'newest_id':max(seen,key=int),'posts':posts,'entries':entries}

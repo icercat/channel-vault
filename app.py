@@ -1,5 +1,5 @@
 """Channel Vault: stdlib web API, persistent queues, isolated yt-dlp subprocesses."""
-APP_VERSION = '4.4.1'
+APP_VERSION = '4.4.2'
 import base64
 import hmac
 import hashlib
@@ -19,7 +19,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs, quote
 from urllib.request import Request, urlopen
-from providers import platform_for, source_url, x_posts
+from providers import platform_for, source_url, x_posts, fx_posts
 
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 MEDIA = Path(os.getenv('DOWNLOAD_DIR', '/downloads'))
@@ -55,11 +55,18 @@ RUNTIME_SCHEMA = {
     'PLAYBACK_HEIGHT': (1080,144,4320), 'TWITTER_POLL_SECONDS': (300,60,86400),
 }
 
+def x_discovery_mode():
+    if X_ONLY:
+        # Keep the full edition's provider choice (including paid API) unchanged.
+        mode=RUNTIME.get('X_ONLY_DISCOVERY_MODE',os.getenv('X_DISCOVERY_MODE','cookies'))
+        return mode if mode in ('cookies','fx') else 'cookies'
+    return env_value('X_DISCOVERY_MODE','cookies')
+
 def runtime_settings():
     value={name:env_int(name,bounds[0]) for name,bounds in RUNTIME_SCHEMA.items()}
     value['X_SAVE_POSTS']=X_ONLY or str(env_value('X_SAVE_POSTS','true')).lower()=='true'
     value['MCP_ENABLED']=str(env_value('MCP_ENABLED','false')).lower()=='true'
-    value['X_DISCOVERY_MODE']='cookies' if X_ONLY else env_value('X_DISCOVERY_MODE','cookies')
+    value['X_DISCOVERY_MODE']=x_discovery_mode()
     value['YTDLP_CHANNEL']=env_value('YTDLP_CHANNEL','stable')
     value['LIVE_FROM_START']=str(env_value('LIVE_FROM_START','false')).lower()=='true'
     return value
@@ -192,20 +199,24 @@ def save_settings(values):
                 if isinstance(value,bool) or not isinstance(value,int) or not low<=value<=high:
                     raise ValueError(f'{name} 必須介於 {low} 與 {high}')
             elif name=='X_DISCOVERY_MODE':
-                if value not in ('cookies','api'):raise ValueError('X 追蹤方式必須是 cookies 或 api')
+                if value not in (('cookies','fx') if X_ONLY else ('cookies','api','fx')):raise ValueError('Invalid X discovery mode for this edition')
             elif name=='YTDLP_CHANNEL':
                 if value not in ('stable','nightly'):raise ValueError('更新來源必須是 stable 或 nightly')
             elif name in ('LIVE_FROM_START','X_SAVE_POSTS','MCP_ENABLED'):
                 if not isinstance(value,bool):raise ValueError('LIVE_FROM_START 必須是布林值')
             else:raise ValueError(f'不允許修改 {name}')
             validated[name]=value
+        mode_changed='X_DISCOVERY_MODE' in validated and validated['X_DISCOVERY_MODE']!=previous_runtime['X_DISCOVERY_MODE']
         if X_ONLY:
-            # Preserve full-edition preferences when moving a database back.
-            validated.pop('X_DISCOVERY_MODE',None)
+            # Store edition-specific mode while keeping the same SQLite schema.
+            if 'X_DISCOVERY_MODE' in validated:
+                validated['X_ONLY_DISCOVERY_MODE']=validated.pop('X_DISCOVERY_MODE')
             validated.pop('X_SAVE_POSTS',None)
         for name,value in validated.items():
             con.execute('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',('runtime:'+name,json.dumps(value)))
-        if any(k in validated and validated[k]!=previous_runtime.get(k) for k in ('SCAN_SECONDS','X_DISCOVERY_MODE','X_SAVE_POSTS')):
+        if mode_changed:
+            con.execute("UPDATE sources SET scan_due=0,last_live=NULL WHERE platform='twitter'")
+        if any(k in validated and validated[k]!=previous_runtime.get(k) for k in ('SCAN_SECONDS','X_SAVE_POSTS')):
             con.execute('UPDATE sources SET scan_due=0')
     RUNTIME.update(validated)
     if any(previous_runtime.get(k)!=v for k,v in validated.items()):CONFIG_GENERATION+=1
@@ -546,11 +557,12 @@ def save_post(source,post):
         snapshot=json.loads((folder/'post.json').read_text())
     else:
         snapshot={k:post.get(k,'') for k in ('id','author','text','date','url')}
-        snapshot['images']=post.get('images') or [];snapshot['saved']=time.time()
+        snapshot['images']=[] if X_ONLY else (post.get('images') or []);snapshot['saved']=time.time()
         (folder/'post.json').write_text(json.dumps(snapshot,ensure_ascii=False,indent=2))
         (folder/'post.txt').write_text(f"{snapshot['author']}\n{snapshot['date']}\n{snapshot['url']}\n\n{snapshot['text']}\n")
         execute('INSERT OR IGNORE INTO posts(channel_id,source_id,post_id,author,text,posted,url,images,saved) VALUES(?,?,?,?,?,?,?,?,?)',
                 (source['channel_id'],source['id'],ident,snapshot['author'],snapshot['text'],snapshot['date'],snapshot['url'],json.dumps(snapshot['images']),snapshot['saved']))
+    if X_ONLY:return
     from urllib.request import build_opener,HTTPRedirectHandler
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self,*args):return None
@@ -643,8 +655,30 @@ def scan_twitter_cookies(s,history=False):
     finally:cleanup_cookie_args(args)
 
 def scan_twitter(s,history=False):
-    if X_ONLY or env_value('X_DISCOVERY_MODE','cookies')=='cookies':
+    mode=x_discovery_mode()
+    if mode=='cookies':
         return scan_twitter_cookies(s,history)
+    if mode=='fx':
+        batch=fx_posts(s['url'].rsplit('/',1)[1],history=history)
+        newest=s.get('last_post_id')
+        if STOP.is_set():return
+        if runtime_settings()['X_SAVE_POSTS']:
+            for post in batch['posts']:
+                if X_ONLY:post={**post,'images':[]}
+                save_post(s,post)
+        if not X_ONLY:
+            for e in batch['entries']:
+                if STOP.is_set():return
+                # The media key already deduplicates jobs across X providers.
+                ident=enqueue(s['channel_id'],e['url'],'twitter:'+e['id'],e['title'],'video',False,s['id'])
+                update_job_metadata(ident,e)
+        candidate=batch['newest_id']
+        if candidate and (not newest or int(candidate)>int(newest)):newest=candidate
+        execute('UPDATE sources SET last_post_id=? WHERE id=?',(newest,s['id']))
+        log(f"FxTwitter API: verified {len(batch['posts'])} public posts")
+        return
+    if mode!='api' or X_ONLY:raise RuntimeError('Invalid X discovery mode')
+
     path=COOKIES/'x-bearer.txt'
     token=path.read_text().strip() if path.is_file() else ''
     newest=s.get('last_post_id')
@@ -680,6 +714,7 @@ def poll_source(s):
         poll_bilibili(s)
     elif time.time()-(s.get('last_live') or 0)>=env_int('TWITTER_POLL_SECONDS',300):
         scan_twitter(s)
+        execute('UPDATE sources SET error=NULL WHERE id=?',(s['id'],))
     else:return
     execute('UPDATE sources SET last_live=? WHERE id=?',(time.time(),s['id']))
     execute('UPDATE channels SET last_live=? WHERE id=?',(time.time(),c['id']))
@@ -1266,10 +1301,22 @@ def shutdown(*_):
             except ProcessLookupError:
                 pass
 
+def open_mcp_wal_anchor():
+    # A read-only MCP container cannot create WAL/SHM. Keep one read/write
+    # connection open, with no active transaction, throughout app lifetime.
+    con=db()
+    try:
+        con.execute('SELECT count(*) FROM sqlite_master').fetchone()
+        return con
+    except Exception:
+        con.close()
+        raise
+
 def main():
     if not os.getenv('WEB_PASSWORD'):
         sys.exit('Set WEB_PASSWORD before starting')
     initialize()
+    wal_anchor=open_mcp_wal_anchor()
     signal.signal(signal.SIGTERM,shutdown)
     signal.signal(signal.SIGINT,shutdown)
     threads=[]
@@ -1285,6 +1332,7 @@ def main():
     deadline=time.monotonic()+45
     for t in threads+WORKER_THREADS:
         t.join(max(0,deadline-time.monotonic()))
+    wal_anchor.close()
 
 if __name__=='__main__':
     main()

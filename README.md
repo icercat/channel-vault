@@ -1,4 +1,4 @@
-# Channel Vault v4.4.1
+# Channel Vault v4.4.2
 
 自訂、可自行架設的多來源 Docker Compose 影音庫專案。包含後端、繁體中文 Web UI、SQLite 持久化任務佇列和 yt-dlp 自動更新，無須另外架資料庫。
 
@@ -11,7 +11,7 @@ ZIP 已預先建立空的 `data/`、`downloads/`、`cookies/`，解壓縮即可�
 | Full（完整版） | YouTube、Twitch、X、Bilibili | 影片、直播、X 貼文及媒體 | 8088 | 18089 |
 | X-only（純 X 版） | X 帳號 | 近期文字貼文，不下載圖片或影片 | 8089 | 18090 |
 
-兩版共用完全相同的 SQLite schema、檔案結構及程式碼，均使用 `data/vault.sqlite`、`downloads/`、`cookies/`；不同部署根目錄隔離實例。可停止一版後把整個資料根移到另一版，原影片及非 X 訂閱保留，X-only 不啟動影音 worker 或非 X 掃描。X-only 會以有限次數的請求檢查帳號自己的時間軸及回覆、驗證作者並依貼文 ID 去重；使用 X Cookie，不會自動改用付費 API，也不保證完整歷史。
+兩版共用完全相同的 SQLite schema、檔案結構及程式碼，均使用 `data/vault.sqlite`、`downloads/`、`cookies/`；不同部署根目錄隔離實例。可停止一版後把整個資料根移到另一版，原影片及非 X 訂閱保留，X-only 不啟動影音 worker 或非 X 掃描。X-only 會以有限次數的請求檢查帳號自己的時間軸及回覆、驗證作者並依貼文 ID 去重；可選 X Cookie 或 FxTwitter 公開 API，不會自動改用付費 API，也不保證完整歷史。
 
 ### X-only 啟動方式
 
@@ -21,7 +21,7 @@ ZIP 已預先建立空的 `data/`、`downloads/`、`cookies/`，解壓縮即可�
 docker compose -p channel-vault-x -f compose.yaml -f compose.x.yaml up -d --build
 ```
 
-開啟 http://localhost:8089，在設定頁上傳自己的 X cookies，新增例如 `https://x.com/example` 的訂閱。X-only 預設資料根 `./x-only`，下方仍為完全相同的 `data/`、`downloads/`、`cookies/`。完整版本以 VAULT_STORAGE_ROOT 指定根目錄，X-only 以 X_VAULT_STORAGE_ROOT 指定；可使用同一份資料根切換，不可讓兩個實例同時寫入同一份 SQLite。可調整 X_WEB_PORT / X_MCP_PORT 以避免連接埠衝突。完整版仍按照下方原有 Compose 指令啟動。更新前請備份資料與 Cookie，不要執行 `down -v`。
+開啟 http://localhost:8089，在設定頁選擇 FxTwitter API（免 Cookie／Key），或上傳自己的 X cookies，新增例如 `https://x.com/example` 的訂閱。X-only 預設資料根 `./x-only`，下方仍為完全相同的 `data/`、`downloads/`、`cookies/`。完整版本以 VAULT_STORAGE_ROOT 指定根目錄，X-only 以 X_VAULT_STORAGE_ROOT 指定；可使用同一份資料根切換，不可讓兩個實例同時寫入同一份 SQLite。可調整 X_WEB_PORT / X_MCP_PORT 以避免連接埠衝突。完整版仍按照下方原有 Compose 指令啟動。更新前請備份資料與 Cookie，不要執行 `down -v`。
 
 ## MCP（兩個版本皆支援）
 
@@ -259,6 +259,12 @@ Git 不追蹤空目錄，ZIP 發行檔另外寫入空的 data/、downloads/、co
 
 
 ## V4：免費 X 追蹤與選用 Token
+### FxTwitter 公開 API（兩版均可用）
+
+在 Web UI 的 X 追蹤方式選取「FxTwitter API」，或在第一次啟動前將 `X_DISCOVERY_MODE=fx` 設於 `.env`。X-only 的選擇獨立保存，不會覆蓋完整版的設定。既有 Cookie 與官方 API 模式不變，預設仍用 Cookie，不會自動切換或消耗付費額度。
+
+使用 [FxEmbed 公開 API v2](https://github.com/FxEmbed/FxEmbed/blob/main/docs/specs/fxtwitter-openapi.json) 的帳號時間軸，每輪預設 20 筆，完整版歷史掃描最多 5 頁。第三方服務只收到公開帳號及分頁游標，**不會接收到 X Cookie、Bearer Token 或本機帳密**；原作者驗證、貼文 ID 去重。X-only 只存文字，不下載圖片或影音；完整版可保存貼文照片並排程影音，由原本 yt-dlp 下載（影音下載可能仍須 X Cookie）。第三方端點可能限流、失效、回傳舊資料，回覆、直播與完整歷史不保證；錯誤會顯示於掃描狀態，保留已保存的內容。可手動切回 Cookie 或完整版的官方 API 模式。
+
 預設 `X_DISCOVERY_MODE=cookies`，在設定頁上傳並啟用 Netscape 格式的 Twitter / X 登入 cookies，gallery-dl 掃描 `/media` 後將影片貼文交给 yt-dlp。保留多來源訂閱、原檔、MP3 與播放副本。設定頁可以明確選擇 `api` 使用已保存的官方 Bearer Token；不會自動退回付費 API。既有 Token 保留但預設不使用。既有任務使用相同 twitter media key 去重。
 
 歷史掃描最多執行 30 分鐘，定期輪詢最近 100 則媒體貼文最多 5 分鐘，超出範圍可能漏抓，請使用重新掃描補查。免費模式僅探索帳號 media 影片/GIF，不保證 X 直播即時發現或完整歷史。cookies 過期、限流與網站改版可能使掃描失效。gallery-dl 與 yt-dlp 一起自動更新。切換模式會重新掃描；已有下載保留。訂閱或來源暫停時不下載佇列。

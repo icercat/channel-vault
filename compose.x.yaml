@@ -10,7 +10,7 @@ services:
     environment:
       CHANNEL_VAULT_EDITION: x-only
       X_SAVE_POSTS: "true"
-      X_DISCOVERY_MODE: cookies
+      X_DISCOVERY_MODE: ${X_DISCOVERY_MODE:-cookies}
     volumes:
       - ${X_VAULT_STORAGE_ROOT:-./x-only}/data:/data
       - ${X_VAULT_STORAGE_ROOT:-./x-only}/downloads:/downloads
