@@ -21,6 +21,33 @@ class VaultTests(unittest.TestCase):
         app.COOKIES=Path(self.tmp.name)/'cookies';app.STOP.clear();app.LIVE_PROBE_CACHE.clear();app.initialize()
         self.cid=app.execute('INSERT INTO channels(url,name) VALUES(?,?)',('https://www.youtube.com/@test','測試'))
         self.sid=app.execute('INSERT INTO sources(channel_id,platform,url) VALUES(?,?,?)',(self.cid,'youtube','https://www.youtube.com/@test'))
+    def test_mcp_setting_persists(self):
+        self.assertFalse(app.runtime_settings()['MCP_ENABLED'])
+        self.assertTrue(app.save_settings({'theme':'trans','runtime':{'MCP_ENABLED':True}})['runtime']['MCP_ENABLED'])
+        app.initialize()
+        self.assertTrue(app.runtime_settings()['MCP_ENABLED'])
+        self.assertFalse(app.save_settings({'theme':'trans','runtime':{'MCP_ENABLED':False}})['runtime']['MCP_ENABLED'])
+        with self.assertRaises(ValueError):
+            app.save_settings({'theme':'trans','runtime':{'MCP_ENABLED':'false'}})
+
+    def test_x_only_two_timelines_and_no_media(self):
+        sid=app.execute('INSERT INTO sources(channel_id,platform,url) VALUES(?,?,?)',(self.cid,'twitter','https://x.com/test'))
+        source=app.rows('SELECT * FROM sources WHERE id=?',(sid,))[0]
+        app.COOKIES.mkdir(exist_ok=True);(app.COOKIES/'twitter.txt').write_text('# Netscape HTTP Cookie File\n')
+        a={'tweet_id':101,'author':{'name':'test'},'content':'one','date':'2026-10-12'}
+        b={'tweet_id':102,'author':{'name':'test'},'content':'two','date':'2026-10-13'}
+        other={'tweet_id':103,'author':{'name':'else'},'content':'other'}
+        result=lambda payload:subprocess.CompletedProcess([],0,json.dumps(payload),'')
+        with patch.object(app,'X_ONLY',True), patch.object(app.subprocess,'run',side_effect=[result([[2,'',a],[2,'',other]]),result([[2,'',a],[2,'',b]])]) as runner:
+            app.scan_twitter(source)
+            self.assertTrue(runner.call_args_list[0].args[0][-1].endswith('/timeline'))
+            self.assertTrue(runner.call_args_list[1].args[0][-1].endswith('/with_replies'))
+            self.assertEqual(len(app.list_posts(self.cid)),2)
+            self.assertEqual(app.rows('SELECT * FROM jobs'),[])
+            self.assertEqual(app.subscription_url('https://x.com/test'),('twitter','https://x.com/test'))
+            with self.assertRaises(ValueError):app.subscription_url('https://www.youtube.com/@test')
+            with self.assertRaises(ValueError):app.save_secret({'platform':'youtube','enabled':True})
+
     def test_bilibili_urls(self):
         for url,expected in [('https://space.bilibili.com/123/upload/video?x=1','https://space.bilibili.com/123'),('https://live.bilibili.com/blanc/456','https://live.bilibili.com/456')]:
             self.assertEqual(providers.source_url(url),('bilibili',expected))

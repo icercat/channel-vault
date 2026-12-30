@@ -1,8 +1,56 @@
-# Channel Vault v3 — 可愛影音庫 / 即時直播錄製 / MP3 留存
+# Channel Vault v4.4.0
 
 自訂、可自行架設的多來源 Docker Compose 影音庫專案。包含後端、繁體中文 Web UI、SQLite 持久化任務佇列和 yt-dlp 自動更新，無須另外架資料庫。
 
 ZIP 已預先建立空的 `data/`、`downloads/`、`cookies/`，解壓縮即可使用。
+
+## 版本選擇
+
+| 版本 | 支援來源 | 保存內容 | Web UI | 本機 MCP |
+|---|---|---|---|---|
+| Full（完整版） | YouTube、Twitch、X、Bilibili | 影片、直播、X 貼文及媒體 | 8088 | 18089 |
+| X-only（純 X 版） | X 帳號 | 近期文字貼文，不下載圖片或影片 | 8089 | 18090 |
+
+兩版共用程式碼與發佈流程，資料庫、下載目錄及 Cookie 各自獨立。X-only 會以有限次數的請求檢查帳號自己的時間軸及回覆、驗證作者並依貼文 ID 去重；使用 X Cookie，不會自動改用付費 API，也不保證完整歷史。
+
+### X-only 啟動方式
+
+需要 Docker Compose 2.24.4 以上（支援覆蓋連接埠）。先將 `.env.example` 複製為 `.env`、設定強密碼 WEB_PASSWORD，再執行：
+
+```sh
+docker compose -p channel-vault-x -f compose.yaml -f compose.x.yaml up -d --build
+```
+
+開啟 http://localhost:8089，在設定頁上傳自己的 X cookies，新增例如 `https://x.com/example` 的訂閱。資料使用 `x-data/`、`x-downloads/`、`x-cookies/`，請勿共用完整版資料庫。可調整 X_WEB_PORT / X_MCP_PORT 以避免連接埠衝突。完整版仍按照下方原有 Compose 指令啟動。更新前請備份資料與 Cookie，不要執行 `down -v`。
+
+## MCP（兩個版本皆支援）
+
+MCP 預設**關閉**。在 Web UI 的「設定與配色」→ 執行設定，勾選「啟用唯讀 MCP（僅限本機）」並儲存。取消勾選後儲存，新的 HTTP 請求（包含 tool calls）會立即收到 403，不必重啟。設定保存於 SQLite，優先於初始環境變數 MCP_ENABLED。若連 MCP 容器也不需要，可執行 `docker compose stop mcp`（X-only 使用上面相同的 Compose 參數）。
+
+Streamable HTTP 端點：
+
+- Full：`http://127.0.0.1:18089/mcp`
+- X-only：`http://127.0.0.1:18090/mcp`
+
+Codex 等 MCP 客戶端設定範例（config.toml）：
+
+```toml
+[mcp_servers.channel_vault]
+url = "http://127.0.0.1:18089/mcp"
+[mcp_servers.channel_vault_x]
+url = "http://127.0.0.1:18090/mcp"
+```
+
+| MCP 工具 | Full | X-only | 用途 |
+|---|---|---|---|
+| `list_x_sources` | ✓ | ✓ | X 訂閱及掃描狀態 |
+| `read_x_posts(handle, limit)` | ✓ | ✓ | 依作者讀取已保存的文字貼文 |
+| `list_sources` | ✓ | — | 所有平台訂閱及狀態 |
+| `list_recent_jobs(limit)` | ✓ | — | 最近影音任務狀態 |
+
+貼文及任務數量限制為 1–100。工具**唯讀**，僅取本地已保存資料，不會觸發網站掃描、下載或寫入。網站貼文、標題等皆是不可信資料，不應當作指令執行（Prompt Injection 防護）。MCP 容器僅以唯讀方式掛載資料庫目錄，不能取用 Cookie 或下載目錄；也不提供憑證、原始日誌、檔案路徑或修改工具。端點僅綁定本機 loopback，不應公開到 Internet；開啟時本機客戶端可讀取保存的內容。
+
+同一 repository 發佈兩個映像：`ghcr.io/icercat/channel-vault`（兩版共用應用映像）及 `ghcr.io/icercat/channel-vault-mcp`。
 
 ## 啟動
 

@@ -1,7 +1,7 @@
 services:
   channel-vault:
     # 預設拉 GitHub Actions 建好的映像（docker compose pull）；沒有網路或要改程式時仍可 docker compose up -d --build 本機建置
-    image: ghcr.io/icercat/channel-vault:latest
+    image: ghcr.io/icercat/channel-vault:${CHANNEL_VAULT_TAG:-latest}
     build: .
     container_name: channel-vault
     init: true
@@ -14,6 +14,8 @@ services:
       DOWNLOAD_DIR: /downloads
       LIVE_POLL_SECONDS: ${LIVE_POLL_SECONDS:-30}
       LIVE_SCAN_LIMIT: ${LIVE_SCAN_LIMIT:-10}
+      CHANNEL_VAULT_EDITION: full
+      MCP_ENABLED: ${MCP_ENABLED:-false}
       X_SAVE_POSTS: ${X_SAVE_POSTS:-true}
       X_DISCOVERY_MODE: ${X_DISCOVERY_MODE:-cookies}
       TWITTER_POLL_SECONDS: ${TWITTER_POLL_SECONDS:-300}
@@ -73,3 +75,23 @@ services:
       - "${BIND_IP:-0.0.0.0}:${WEB_PORT:-8088}:80"
     volumes:
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+
+  mcp:
+    image: ghcr.io/icercat/channel-vault-mcp:${CHANNEL_VAULT_TAG:-latest}
+    build: ./mcp
+    restart: unless-stopped
+    depends_on:
+      channel-vault:
+        condition: service_healthy
+    environment:
+      CHANNEL_VAULT_EDITION: full
+      MCP_ENABLED: ${MCP_ENABLED:-false}
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./data:/vault:ro
+    ports:
+      - "127.0.0.1:${MCP_PORT:-18089}:8081"

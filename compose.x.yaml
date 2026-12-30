@@ -1,0 +1,27 @@
+# Use with -f compose.yaml -f compose.x.yaml -p channel-vault-x
+services:
+  channel-vault:
+    container_name: channel-vault-x
+    environment:
+      CHANNEL_VAULT_EDITION: x-only
+      X_SAVE_POSTS: "true"
+      X_DISCOVERY_MODE: cookies
+    volumes:
+      - ./x-data:/data
+      - ./x-downloads:/downloads
+      - ./x-cookies:/cookies
+    tmpfs:
+      - /data/cookie-runs:rw,noexec,nosuid,size=32m
+  auth:
+    container_name: channel-vault-x-auth
+  gateway:
+    container_name: channel-vault-x-gateway
+    ports: !override
+      - "${BIND_IP:-0.0.0.0}:${X_WEB_PORT:-8089}:80"
+  mcp:
+    environment:
+      CHANNEL_VAULT_EDITION: x-only
+    volumes:
+      - ./x-data:/vault:ro
+    ports: !override
+      - "127.0.0.1:${X_MCP_PORT:-18090}:8081"

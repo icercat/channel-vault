@@ -14,8 +14,31 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
-  image:
+  tests:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest -q test_app
+      - run: python -m pip install mcp==2.4.1
+      - name: Full and X-only MCP protocol tests
+        working-directory: mcp
+        run: |
+          CHANNEL_VAULT_EDITION=full python -m unittest -v test_mcp
+          CHANNEL_VAULT_EDITION=x-only python -m unittest -v test_mcp
+      - run: node --check web/app.js
+  image:
+    needs: tests
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - suffix: ""
+            context: .
+          - suffix: "-mcp"
+            context: ./mcp
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -27,14 +50,14 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.IMAGE }}
+          images: ${{ env.IMAGE }}${{ matrix.suffix }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=sha,format=short
       - uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ${{ matrix.context }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

@@ -1,5 +1,5 @@
 """Channel Vault: stdlib web API, persistent queues, isolated yt-dlp subprocesses."""
-APP_VERSION = '4.3.0'
+APP_VERSION = '4.4.0'
 import base64
 import hmac
 import hashlib
@@ -34,6 +34,13 @@ PROCESS_LOCK = threading.Lock()
 UPDATE_LOCK = threading.Lock()
 WEB = Path(__file__).parent / 'web'
 
+X_ONLY = os.getenv('CHANNEL_VAULT_EDITION','full') == 'x-only'
+
+def subscription_url(value):
+    platform,url=source_url(value)
+    if X_ONLY and platform!='twitter':raise ValueError('X-only accepts only X accounts')
+    return platform,url
+
 def env_int(name, default, minimum=1):
     return max(minimum, int(env_value(name, default)))
 
@@ -50,8 +57,9 @@ RUNTIME_SCHEMA = {
 
 def runtime_settings():
     value={name:env_int(name,bounds[0]) for name,bounds in RUNTIME_SCHEMA.items()}
-    value['X_SAVE_POSTS']=str(env_value('X_SAVE_POSTS','true')).lower()=='true'
-    value['X_DISCOVERY_MODE']=env_value('X_DISCOVERY_MODE','cookies')
+    value['X_SAVE_POSTS']=X_ONLY or str(env_value('X_SAVE_POSTS','true')).lower()=='true'
+    value['MCP_ENABLED']=str(env_value('MCP_ENABLED','false')).lower()=='true'
+    value['X_DISCOVERY_MODE']='cookies' if X_ONLY else env_value('X_DISCOVERY_MODE','cookies')
     value['YTDLP_CHANNEL']=env_value('YTDLP_CHANNEL','stable')
     value['LIVE_FROM_START']=str(env_value('LIVE_FROM_START','false')).lower()=='true'
     return value
@@ -159,7 +167,7 @@ def settings():
     values = {r['key']: json.loads(r['value']) for r in rows('SELECT * FROM settings')}
     return {'theme': values.get('theme', 'trans'), 'accent': values.get('accent', ''),
             'background': values.get('background', ''), 'surface': values.get('surface', ''),
-            'runtime':runtime_settings(), 'cookies':cookie_status(),
+            'runtime':runtime_settings(), 'cookies':cookie_status(), 'edition':'x-only' if X_ONLY else 'full',
             'x_api_configured':(COOKIES/'x-bearer.txt').is_file()}
 
 def save_settings(values):
@@ -187,10 +195,13 @@ def save_settings(values):
                 if value not in ('cookies','api'):raise ValueError('X 追蹤方式必須是 cookies 或 api')
             elif name=='YTDLP_CHANNEL':
                 if value not in ('stable','nightly'):raise ValueError('更新來源必須是 stable 或 nightly')
-            elif name in ('LIVE_FROM_START','X_SAVE_POSTS'):
+            elif name in ('LIVE_FROM_START','X_SAVE_POSTS','MCP_ENABLED'):
                 if not isinstance(value,bool):raise ValueError('LIVE_FROM_START 必須是布林值')
             else:raise ValueError(f'不允許修改 {name}')
             validated[name]=value
+        if X_ONLY:
+            validated['X_DISCOVERY_MODE']='cookies'
+            validated['X_SAVE_POSTS']=True
         for name,value in validated.items():
             con.execute('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',('runtime:'+name,json.dumps(value)))
         if any(k in validated and validated[k]!=previous_runtime.get(k) for k in ('SCAN_SECONDS','X_DISCOVERY_MODE','X_SAVE_POSTS')):
@@ -202,11 +213,12 @@ def save_settings(values):
 def cookie_status():
     return {platform:{'configured':(COOKIES/(platform+'.txt')).is_file(),
                       'legacy_available':(COOKIES/'cookies.txt').is_file(),
-                      'enabled':env_value(platform.upper()+'_COOKIES_ENABLED',True)} for platform in ('youtube','twitch','twitter','bilibili')}
+                      'enabled':env_value(platform.upper()+'_COOKIES_ENABLED',True)} for platform in (('twitter',) if X_ONLY else ('youtube','twitch','twitter','bilibili'))}
 
 def save_secret(body):
     global CONFIG_GENERATION
     platform=body.get('platform')
+    if X_ONLY and platform!='twitter':raise ValueError('X-only accepts only X cookies')
     if platform not in ('youtube','twitch','twitter','bilibili','x-api'):
         raise ValueError('未知 cookies 平台')
     if 'enabled' in body and not isinstance(body['enabled'],bool):raise ValueError('enabled 必須是布林值')
@@ -575,15 +587,46 @@ def scan_twitter_cookies(s,history=False):
              '--http-timeout','20','--sleep-request','2',
              '-o','extractor.twitter.retweets=false',
              '-o','extractor.twitter.videos=true']
-    save_posts=runtime_settings()['X_SAVE_POSTS']
+    text_only=X_ONLY
+    save_posts=runtime_settings()['X_SAVE_POSTS'] or text_only
     if save_posts:command+=['-o','extractor.twitter.text-tweets=true','-o','extractor.twitter.timeline.strategy=tweets']
-    if not history:command+=['--post-range','1:100']
+    if text_only:
+        command+=['-o','extractor.twitter.replies=true','-o','extractor.twitter.videos=false',
+                  '-o','extractor.twitter.ratelimit=abort','--post-range','1:60']
+    elif not history:command+=['--post-range','1:100']
     try:
-        result=subprocess.run(command+[s['url']+('/timeline' if save_posts else '/media')],capture_output=True,text=True,timeout=1800 if history else 300)
-        if result.returncode:
-            raise RuntimeError('gallery-dl 掃描失敗；請檢查登入 cookies 是否過期、X 限流及工具更新（code '+str(result.returncode)+'）')
-        messages=json.loads(result.stdout)
+        suffixes=['/timeline','/with_replies'] if text_only else ['/timeline' if save_posts else '/media']
+        messages=[]
+        for suffix in suffixes:
+            cmd=command.copy()
+            if text_only and suffix=='/timeline':
+                cmd[cmd.index('--post-range')+1]='1:30'
+            result=subprocess.run(cmd+[s['url']+suffix],capture_output=True,text=True,timeout=180 if text_only else (1800 if history else 300))
+            if result.returncode:
+                raise RuntimeError('X scan failed ('+suffix+', code '+str(result.returncode)+')')
+            messages.extend(json.loads(result.stdout))
         from providers import gallery_entries,gallery_posts
+        if text_only:
+            username=s['url'].rsplit('/',1)[1]
+            own=[]
+            for message in messages:
+                if not isinstance(message,list) or not message or message[0] not in (2,3):continue
+                meta=message[-1]
+                if not isinstance(meta,dict):continue
+                author=meta.get('author') or {}
+                if isinstance(author,dict) and str(author.get('name','')).casefold()==username.casefold():
+                    own.append(message)
+            posts=gallery_posts(own,username)
+            if not posts:
+                raise RuntimeError('X text monitor: no verified author posts; check access or cookies')
+            newest=s.get('last_post_id')
+            for post in posts:
+                post['images']=[]
+                save_post(s,post)
+                if not newest or int(post['id'])>int(newest):newest=post['id']
+            execute('UPDATE sources SET last_post_id=? WHERE id=?',(newest,s['id']))
+            log(f'X text monitor: saved {len(posts)} recent posts for @{username}; no media queued')
+            return
         if save_posts:
             for post in gallery_posts(messages,s['url'].rsplit('/',1)[1]):save_post(s,post)
         entries=gallery_entries(messages,s['url'].rsplit('/',1)[1],None if history else s.get('last_post_id'))
@@ -598,7 +641,7 @@ def scan_twitter_cookies(s,history=False):
     finally:cleanup_cookie_args(args)
 
 def scan_twitter(s,history=False):
-    if env_value('X_DISCOVERY_MODE','cookies')=='cookies':
+    if X_ONLY or env_value('X_DISCOVERY_MODE','cookies')=='cookies':
         return scan_twitter_cookies(s,history)
     path=COOKIES/'x-bearer.txt'
     token=path.read_text().strip() if path.is_file() else ''
@@ -615,6 +658,7 @@ def scan_twitter(s,history=False):
         execute('UPDATE sources SET provider_user_id=?,last_post_id=? WHERE id=?',(batch['user_id'],newest,s['id']))
 
 def poll_source(s):
+    if X_ONLY and s['platform']!='twitter':return
     c=rows('SELECT * FROM channels WHERE id=?',(s['channel_id'],))[0];c['url']=s['url']
     if s['platform']=='youtube':
         _poll_youtube(c,s['id'])
@@ -1119,7 +1163,7 @@ class Handler(BaseHTTPRequestHandler):
             if route=='/api/secrets':
                 return self.respond(save_secret(body))
             if route=='/api/channels':
-                platform,url=source_url(body['url'])
+                platform,url=subscription_url(body['url'])
                 name=str(body.get('name') or url.rsplit('/',1)[1]).strip()[:100]
                 with db() as con:
                     ident=con.execute('INSERT INTO channels(url,name,custom_name) VALUES(?,?,?)',(url,name,int(bool(body.get('name'))))).lastrowid
@@ -1128,7 +1172,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond({'id':ident},201)
             match=re.fullmatch(r'/api/channels/(\d+)/sources',route)
             if match:
-                cid=int(match[1]);platform,url=source_url(body['url'])
+                cid=int(match[1]);platform,url=subscription_url(body['url'])
                 if not rows('SELECT id FROM channels WHERE id=?',(cid,)):raise ValueError('找不到此訂閱')
                 ident=execute('INSERT INTO sources(channel_id,platform,url) VALUES(?,?,?)',(cid,platform,url))
                 execute('UPDATE channels SET custom_name=1 WHERE id=?',(cid,))
@@ -1145,6 +1189,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond({'ok':True})
             match=re.fullmatch(r'/api/channels/(\d+)/images/refresh',route)
             if match:
+                if X_ONLY:return self.respond({'error':'X-only does not refresh media'},403)
                 cid=int(match[1])
                 if not rows('SELECT id FROM channels WHERE id=?',(cid,)):raise ValueError('找不到此訂閱')
                 threading.Thread(target=refresh_images,args=(cid,),daemon=True).start()
@@ -1158,6 +1203,7 @@ class Handler(BaseHTTPRequestHandler):
                 execute(f'UPDATE channels SET active_{role}=?,{role}=? WHERE id=?',(item[0]['id'],item[0]['mime'],cid))
                 return self.respond({'ok':True})
             if route=='/api/download':
+                if X_ONLY:return self.respond({'error':'X-only saves text posts, not media'},403)
                 url=link_url(body['url'])
                 cid=int(body['channel_id']) if body.get('channel_id') else None
                 source_id=None
@@ -1175,7 +1221,7 @@ class Handler(BaseHTTPRequestHandler):
                 cid=int(match[1]); action=match[2]
                 if action=='scan':
                     execute('UPDATE channels SET scan_due=0 WHERE id=?',(cid,))
-                    execute('UPDATE sources SET scan_due=0 WHERE channel_id=?',(cid,))
+                    execute('UPDATE sources SET scan_due=0,last_live=NULL WHERE channel_id=?',(cid,))
                 elif action=='toggle':
                     execute('UPDATE channels SET enabled=1-enabled WHERE id=?',(cid,))
                 else:
@@ -1222,10 +1268,12 @@ def main():
     if not os.getenv('WEB_PASSWORD'):
         sys.exit('Set WEB_PASSWORD before starting')
     initialize()
+    if X_ONLY and (rows("SELECT id FROM sources WHERE platform!='twitter' LIMIT 1") or rows('SELECT id FROM jobs LIMIT 1')):
+        sys.exit('X-only requires a dedicated text-only database; do not reuse full edition data')
     signal.signal(signal.SIGTERM,shutdown)
     signal.signal(signal.SIGINT,shutdown)
     threads=[]
-    targets=[scanning_loop,live_loop,update_loop,worker_supervisor]
+    targets=[live_loop,update_loop] if X_ONLY else [scanning_loop,live_loop,update_loop,worker_supervisor]
     for target in targets:
         t=threading.Thread(target=target,daemon=True);t.start();threads.append(t)
     server=ThreadingHTTPServer(('0.0.0.0',8080),Handler)

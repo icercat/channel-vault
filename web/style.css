@@ -16,3 +16,6 @@
 
 .danger{background:var(--live);color:#fff}.danger-text{color:var(--live)}.delete-field{display:flex;flex-direction:column;gap:6px;margin:16px 0;font-size:13px;color:var(--muted)}#delete-dialog{width:min(440px,94vw)}#delete-title{color:var(--text);overflow-wrap:anywhere;margin-bottom:10px}
 .version{display:inline-block;vertical-align:middle;font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--accent);background:var(--surface-soft);padding:2px 9px;border-radius:20px;margin-left:6px}
+
+/* X-only intentionally excludes video/download functions. */
+.x-only .storage-note,.x-only .hero-controls {display:none}

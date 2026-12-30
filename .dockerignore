@@ -1,8 +1,5 @@
-data
-downloads
-cookies
-.env
-__pycache__
-test_app.py
-.git
-*.zip
+*
+!app.py
+!providers.py
+!web/
+!web/**
